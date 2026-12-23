@@ -1193,10 +1193,13 @@ const CAL_RED = ["m", "", "dim", "aug", "m6", "6", "m7", "mM7", "maj7", "7", "di
 const GRUPOS = (() => {
   const i = (n) => CAL_RED.indexOf(n);
   const triadas = { "": [[i(""), 1], [i("6"), 1], [i("maj7"), 1], [i("7"), 1], [i("sus4"), .5], [i("sus2"), .5]], m: [[i("m"), 1], [i("m6"), 1], [i("m7"), 1], [i("mM7"), 1]], dim: [[i("dim"), 1], [i("dim7"), 1], [i("m7b5"), 1]], aug: [[i("aug"), 1]] };
-  const septimas = { "": [[i(""), 1], [i("6"), 1], [i("sus4"), .4], [i("sus2"), .6]], m: [[i("m"), 1], [i("m6"), 1]], dim: [[i("dim"), 1]], aug: [[i("aug"), 1]], "7": [[i("7"), 1], [i("sus4"), .6]], maj7: [[i("maj7"), 1]], m7: [[i("m7"), 1]], mM7: [[i("mM7"), 1]], dim7: [[i("dim7"), 1]], m7b5: [[i("m7b5"), 1]] };
-  const sus = { ...septimas, "": [[i(""), 1], [i("6"), 1]], "7": [[i("7"), 1]], sus2: [[i("sus2"), 1]], sus4: [[i("sus4"), 1]] };
-  const todo = {}; CAL_RED.forEach((c, k) => { todo[c] = [[k, 1]]; });
-  return { 1: triadas, 2: septimas, 3: sus, 4: todo, 5: todo };
+  // La red es tímida con las séptimas (oye Fm7 y dice Fm): medido, se comía 1 de cada 2. Por eso pesan más.
+  const septimas = { "": [[i(""), 1], [i("6"), 1], [i("sus4"), .4], [i("sus2"), .6]], m: [[i("m"), 1], [i("m6"), 1]], dim: [[i("dim"), 1]], aug: [[i("aug"), 1]], "7": [[i("7"), 2], [i("sus4"), .6]], maj7: [[i("maj7"), 3]], m7: [[i("m7"), 3]], mM7: [[i("mM7"), 1]], dim7: [[i("dim7"), 1]], m7b5: [[i("m7b5"), 1]] };
+  const sus = { ...septimas, "": [[i(""), 1], [i("6"), 1]], "7": [[i("7"), 2]], sus2: [[i("sus2"), 1]], sus4: [[i("sus4"), 1]] };
+  const todo = {}; CAL_RED.forEach((c, k) => { todo[c] = [[k, { "7": 2, maj7: 3, m7: 3 }[c] || 1]]; });
+  // el 0 es solo para decidir la tonalidad: séptimas sin empujón
+  const neutro = { ...septimas, "7": [[i("7"), 1], [i("sus4"), .6]], maj7: [[i("maj7"), 1]], m7: [[i("m7"), 1]] };
+  return { 0: neutro, 1: triadas, 2: septimas, 3: sus, 4: todo, 5: todo };
 })();
 
 /** Pulsos + medios pulsos: los sitios donde es natural que cambie el acorde. */
@@ -1212,7 +1215,7 @@ function masCercano(lista, t) {
   return Math.abs(lista[b] - t) < Math.abs(lista[a] - t) ? b : a;
 }
 
-const AJUSTES = { fuerza: 0.8, cambio: 5.5, fueraDePulso: 1.6, casa: 0.35, bajo: 0.5, cambioDeTono: 4 };
+const AJUSTES = { fuerza: 0.8, cambio: 3, fueraDePulso: 1.6, casa: 0.35, bajo: 0.5, cambioDeTono: 4, votoSeptima: 4 };
 
 /** El mejor camino de acordes de toda la canción (Viterbi). Cambiar de acorde "cuesta", y cuesta
  *  más lejos del pulso; así desaparecen los parpadeos sin perder los cambios de verdad. */
@@ -1261,7 +1264,7 @@ function caminoDeAcordes(an, nivel, beats, claves = null) {
   for (const g of segs) {
     let q = 0, e = 0; const menor = /^(m(?!aj)|dim)/.test(g.cal), sus = /sus/.test(g.cal);
     for (let t = g.a; t < g.b; t++) {
-      let p = 0, f = 0; for (const [k, w] of g.de) p += w * Math.exp(P[t * CLASES + k]);
+      let p = 0, f = 0; for (const [k, w] of g.de) p += Math.min(1, w) * Math.exp(P[t * CLASES + k]);
       if (g.r >= 0) for (let c = 0; c < 14; c++) if (sus || SUS[c] || MENORES[c] === menor) f += Math.exp(P[t * CLASES + g.r * 14 + c]);
       e += Math.min(1, p); q += Math.min(1, Math.max(p, f));
     }
@@ -1401,6 +1404,45 @@ function compases(segs, beats) {
   return mejor;
 }
 
+// ---------------------------------------------------------------- las vueltas que se repiten
+/** Un músico oye que la vuelta se repite y no la adivina de nuevo cada vez. Aquí igual: cada pulso
+ *  busca los otros pasajes de la canción que suenan casi igual (8 pulsos antes y después) y junta lo
+ *  que se oyó en todos. Así una voz o un solo encima tapan menos el acorde. */
+function conMemoria(P, T, beats, { partes = 8, ventana = 8, parecido = .72, cuantos = 10, peso = .75 } = {}) {
+  const N = beats.length - 1, C = CLASES, L = partes * C;
+  if (N < ventana * 3) return P;
+  const Q = new Float32Array(N * L), R = new Float32Array(N * 4 * C);
+  for (let i = 0; i < N * partes; i++) {
+    const b = Math.floor(i / partes), d = (beats[b + 1] - beats[b]) / partes, a = (beats[b] + d * (i % partes)) / CUADRO;
+    const t0 = Math.max(0, Math.min(T - 1, Math.round(a))), t1 = Math.min(T, Math.max(t0 + 1, Math.round(a + d / CUADRO)));
+    for (let t = t0; t < t1; t++) for (let c = 0; c < C; c++) Q[i * C + c] += Math.exp(P[t * C + c]) / (t1 - t0);
+  }
+  const junta = partes / 4;
+  for (let i = 0; i < N * 4; i++) for (let c = 0; c < C; c++) { let v = 0; for (let k = 0; k < junta; k++) v += Q[(i * junta + k) * C + c]; R[i * C + c] = Math.sqrt(v / junta); }
+  const D = new Float32Array(N * N), W = new Float32Array(N * N), l = 4 * C;
+  for (let i = 0; i < N; i++) for (let j = i; j < N; j++) { let v = 0; for (let c = 0, a = i * l, b = j * l; c < l; c++) v += R[a + c] * R[b + c]; D[i * N + j] = D[j * N + i] = v / 4; }
+  for (let i = 0; i < N; i++) for (let j = i; j < N; j++) {
+    let v = 0, n = 0;
+    for (let k = -ventana; k <= ventana; k++) if (i + k >= 0 && j + k < N) { v += D[(i + k) * N + j + k]; n++; }
+    W[i * N + j] = W[j * N + i] = v / n;
+  }
+  const M = new Float32Array(L), F = Float32Array.from(P); let t = 0;
+  for (let i = 0; i < N; i++) {
+    const otros = [];
+    for (let j = 0; j < N; j++) if (Math.abs(i - j) > 1) { const v = W[i * N + j] / Math.sqrt(W[i * N + i] * W[j * N + j]); if (v > parecido) otros.push([v, j]); }
+    otros.sort((a, b) => b[0] - a[0]); otros.length = Math.min(otros.length, cuantos);
+    let total = 0; M.fill(0);
+    for (const [v, j] of otros) { const w = Math.pow(v, 8); total += w; for (let q = 0; q < L; q++) M[q] += w * Q[j * L + q]; }
+    const A = peso * (total / (total + .6));
+    for (; t < T && (t + .5) * CUADRO < beats[i + 1]; t++) {
+      const s = (t + .5) * CUADRO; if (s < beats[i] || !total) continue;
+      const k = Math.min(partes - 1, Math.floor((s - beats[i]) / (beats[i + 1] - beats[i]) * partes)) * C;
+      for (let c = 0; c < C; c++) F[t * C + c] = Math.log((1 - A) * Math.exp(P[t * C + c]) + A * M[k + c] / total + 1e-9);
+    }
+  }
+  return F;
+}
+
 // ---------------------------------------------------------------- todo junto
 /** Pasos caros, una sola vez por canción. */
 async function escuchar(muestras, sr, red, avisar = () => {}, tonos) {
@@ -1412,19 +1454,38 @@ async function escuchar(muestras, sr, red, avisar = () => {}, tonos) {
   const an = { S, P, T, beats: [], afinacion, duracion: x.length / SR };
   // el pulso se decide con ayuda de los cambios de acorde
   const cambios = caminoDeAcordes(an, 1, []).filter((s) => s.r >= 0).map((s) => s.a * CUADRO);
-  Object.assign(an, elegirPulso(x, SR, cambios)); avisar(1);
+  Object.assign(an, elegirPulso(x, SR, cambios));
+  an.P = conMemoria(P, T, an.beats); avisar(1);
   return an;
+}
+
+/** El mismo acorde en el mismo lugar de la vuelta (Bm → Em7 → A) se llama igual en toda la canción:
+ *  si unas veces salió Em y otras Em7, gana el que más tiempo y más claro sonó. */
+function mismoNombre(segs, claves) {
+  const tercera = (c) => /^(m7b5|dim)/.test(c) ? "d" : /^m(?!aj)/.test(c) ? "m" : /sus|aug/.test(c) ? c : "M", grupos = new Map();
+  segs.forEach((s, i) => {
+    if (s.r < 0) return;
+    const k = [segs[i - 1]?.r, s.r, tercera(s.cal), segs[i + 1]?.r, claves[s.a].t, claves[s.a].modo].join();
+    if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(s);
+  });
+  for (const g of grupos.values()) {
+    if (g.length < 3) continue;
+    const votos = {}; for (const s of g) votos[s.cal] = (votos[s.cal] || 0) + Math.sqrt(s.b - s.a) * s.exacto * (/7/.test(s.cal) ? AJUSTES.votoSeptima : 1);
+    const gana = Object.entries(votos).sort((a, b) => b[1] - a[1])[0][0];
+    for (const s of g) s.cal = gana;
+  }
 }
 
 /** Lo rápido: se repite al cambiar de nivel o de tonalidad. */
 function interpretar(an, nivel, claveManual = null) {
   const { S, T, beats } = an;
   // 1) primera lectura sin prejuicios → tonalidad; 2) segunda lectura, con la tonalidad ayudando
-  if (!an.tono) an.tono = tonalidades(caminoDeAcordes(an, 2, beats));
+  if (!an.tono) an.tono = tonalidades(caminoDeAcordes(an, 0, beats));
   const claves = new Array(T);
   if (claveManual) claves.fill(claveManual);
   else { let j = 0; const tr = an.tono.tramos; for (let t = 0; t < T; t++) { while (j + 1 < tr.length && t >= tr[j + 1].a) j++; claves[t] = tr[j]; } }
   let segs = caminoDeAcordes(an, nivel, beats, claves);
+  if (nivel >= 2) mismoNombre(segs, claves);
   if (nivel >= 3) segs.forEach((s) => adornar(s, S, nivel));
   const u = []; for (const s of segs) { const p = u[u.length - 1]; if (p && p.r === s.r && p.cal === s.cal && p.bajo === s.bajo) p.b = s.b; else u.push({ ...s }); } segs = u;
   if (!an.compas) an.compas = compases(caminoDeAcordes(an, 2, beats, claves), beats);
@@ -1523,233 +1584,158 @@ function adornar(s, S, nivel) {
   // ---------- Guitarra: digitaciones ----------
   const CUERDAS_ABIERTAS = [4,9,2,7,11,4]; // Mi La Re Sol Si Mi (grave a agudo), en clases de tono
 
-  // Formas curadas (posición abierta / cejilla) para las calidades más comunes.
-  // null = cuerda apagada, número = traste relativo a la forma abierta.
-  // Formas de cejilla móviles, con la raíz en una cuerda distinta según la
-  // familia (E = 6ta cuerda, A = 5ta, D = 4ta). Cada patrón es relativo a la
-  // forma abierta: null = cuerda apagada, número = traste. Se transportan a
-  // cualquier tonalidad corriéndolas por el mástil. Son voicings estándar de
-  // guitarra (mayor, menor, séptimas, sextas, novenas, sus, disminuidos,
-  // semidisminuidos, aumentados) — datos musicales comunes, no de ninguna
-  // fuente en particular. Verificados nota por nota.
-  const FORMA_E = {
-    "":     [0,2,2,1,0,0],   "m":    [0,2,2,0,0,0],
-    "7":    [0,2,0,1,0,0],   "maj7": [0,2,1,1,0,0],   "m7":   [0,2,0,0,0,0],
-    "m7b5": [0,1,2,0,null,null], "dim7":[0,1,2,0,2,null],
-    "6":    [0,2,2,1,2,0],   "m6":   [0,2,2,0,2,0],
-    "9":    [0,2,0,1,0,2],   "maj9": [0,2,1,1,0,0],   "m9":   [0,2,0,0,0,2],
-    "sus4": [0,2,2,2,0,0],   "sus2": [0,2,2,4,0,0],   "7sus4":[0,2,0,2,0,0],
-    "aug":  [0,3,2,1,1,0],   "mM7":  [0,2,1,0,0,0],
-    "13":   [0,2,0,1,2,2],   "7#9":  [0,2,0,1,3,null],"7b9":  [0,2,0,1,0,1],
-    "7#5":  [0,3,0,1,1,null],"add9": [0,2,4,1,0,0]
-  };
-  const FORMA_A = {
-    "":     [null,0,2,2,2,0], "m":    [null,0,2,2,1,0],
-    "7":    [null,0,2,0,2,0], "maj7": [null,0,2,1,2,0], "m7":   [null,0,2,0,1,0],
-    "m7b5": [null,0,1,0,1,null], "dim7":[null,0,1,0,1,null],
-    "6":    [null,0,2,2,2,2], "m6":   [null,0,2,2,1,2],
-    "9":    [null,0,2,4,2,3], "maj9": [null,0,2,1,0,0], "m9":   [null,0,2,0,1,0],
-    "sus4": [null,0,2,2,3,0], "sus2": [null,0,2,2,0,0], "7sus4":[null,0,2,0,3,0],
-    "aug":  [null,0,3,2,2,1], "mM7":  [null,0,2,1,1,0],
-    "13":   [null,0,2,0,2,2], "7#9":  [null,0,2,3,2,3], "7b9":  [null,0,2,3,2,3],
-    "7#5":  [null,0,3,0,2,1], "add9": [null,0,2,4,2,0]
-  };
-  const FORMA_D = {
-    "":     [null,null,0,2,3,2], "m":    [null,null,0,2,3,1],
-    "7":    [null,null,0,2,1,2], "maj7": [null,null,0,2,2,2], "m7":   [null,null,0,2,1,1],
-    "m7b5": [null,null,0,1,1,1], "dim7":[null,null,0,1,0,1],
-    "6":    [null,null,0,2,0,2], "m6":   [null,null,0,2,0,1],
-    "9":    [null,null,0,2,1,0], "maj9": [null,null,0,2,2,0], "m9":   [null,null,0,2,1,0],
-    "sus4": [null,null,0,2,3,3], "sus2": [null,null,0,2,3,0], "7sus4":[null,null,0,2,1,3],
-    "aug":  [null,null,0,3,3,2], "mM7":  [null,null,0,2,2,1]
-  };
+  // Posiciones de guitarra. Cada una es "trastes / dedos", de la 6ta cuerda (Mi grave) a la 1ra.
+  // x = no se toca, 0 = al aire. Dedos: 1 índice, 2 medio, 3 anular, 4 meñique; un dedo repetido
+  // es cejilla. El programa de prueba las revisa todas, nota por nota.
 
-  function contarDedos(usados){
-    if(usados.length===0) return 0;
-    const porFret = {};
-    usados.forEach(u => { (porFret[u.fret] = porFret[u.fret]||[]).push(u.cuerdaIdx); });
-    const frets = Object.keys(porFret).map(Number).sort((a,b)=>a-b);
-    const fretMin = frets[0];
-    let dedos=0, barreUsado=false;
-    for(const fret of frets){
-      const cuerdas = porFret[fret].sort((a,b)=>a-b);
-      let contiguas = true;
-      for(let i=1;i<cuerdas.length;i++) if(cuerdas[i]!==cuerdas[i-1]+1) contiguas=false;
-      if(cuerdas.length>=2 && contiguas && fret===fretMin && !barreUsado){ dedos+=1; barreUsado=true; }
-      else dedos += cuerdas.length;
+  // Las de siempre, con cuerdas al aire: solo sirven para ese acorde.
+  const ABIERTAS = {
+    "C":"x32010/x32010", "D":"xx0232/xx0132", "E":"022100/023100", "G":"320003/210003", "A":"x02220/x01230",
+    "Am":"x02210/x02310", "Em":"022000/023000", "Dm":"xx0231/xx0231", "F":"133211/134211",
+    "C7":"x32310/x32410", "D7":"xx0212/xx0213", "E7":"020100/020100", "G7":"320001/320001", "A7":"x02020/x02030", "B7":"x21202/x21304",
+    "Cmaj7":"x32000/x32000", "Dmaj7":"xx0222/xx0111", "Emaj7":"021100/031200", "Fmaj7":"xx3210/xx3210", "Gmaj7":"320002/320001", "Amaj7":"x02120/x02130",
+    "Am7":"x02010/x02010", "Dm7":"xx0211/xx0211", "Em7":"020000/020000",
+    "Bm7b5":"x2323x/x1324x", "Em7b5":"010030/010030", "Dm7b5":"xx0111/xx0111", "Am7b5":"x01013/x01024",
+    "Ddim7":"xx0101/xx0102", "Edim7":"xx2323/xx1324", "Adim7":"x01212/x01324",
+    "Csus4":"x33011/x34011", "Dsus4":"xx0233/xx0123", "Esus4":"022200/023400", "Gsus4":"330013/230014", "Asus4":"x02230/x01240",
+    "Csus2":"x30013/x20014", "Dsus2":"xx0230/xx0130", "Asus2":"x02200/x01200",
+    "D7sus4":"xx0213/xx0214", "E7sus4":"020200/020300", "G7sus4":"330011/340011", "A7sus4":"x02030/x02030",
+    "C6":"x32210/x42310", "D6":"xx0202/xx0203", "E6":"022120/023140", "G6":"320000/210000", "A6":"x02222/x01111",
+    "Am6":"x02212/x02314", "Dm6":"xx0201/xx0201", "Em6":"022020/012030",
+    "Cadd9":"x32030/x21030", "Dadd9":"x54230/x43120", "Eadd9":"024100/024100", "Gadd9":"320203/320104", "Aadd9":"x02420/x01420",
+    "E9":"020102/020103", "A9":"x02423/x01423", "Em9":"020002/010002", "Am9":"x02413/x02413",
+    "EmM7":"021000/021000", "AmM7":"x02110/x03120", "DmM7":"xx0221/xx0231",
+    "Eaug":"032110/032110", "Aaug":"x03221/x04231", "Daug":"xx0332/xx0231", "Caug":"x32110/x32110",
+    "E7#9":"020133/020134", "E7b9":"020131/020141", "A7b9":"x02323/x01324",
+    "C/E":"032010/032010", "C/G":"332010/342010", "C/B":"x22010/x23010", "D/F#":"2x0232/1x0243", "D/A":"x00232/x00132", "D/C":"x30232/x30142",
+    "G/B":"x20003/x20003", "G/D":"xx0003/xx0003", "G/F":"1x0003/1x0003", "Am/G":"3x2210/4x2310", "Am/E":"002210/002310", "A/C#":"x42220/x41110", "A/E":"002220/001230",
+    "E/G#":"4x2400/3x1400", "Em/D":"xx0000/xx0000", "Em/G":"3x2000/2x1000", "F/A":"x03211/x03211", "F/C":"x33211/x34211", "F/G":"3x3211/3x4211", "Dm/F":"1x0231/1x0342", "Dm/A":"x00231/x00231", "Dm/C":"x30231/x40231"
+  };
+  // Las que se corren por el mástil. El 0 es el traste de la tónica; los demás se cuentan desde ahí.
+  // cuerda = en cuál está la tónica (0 = 6ta, 1 = 5ta, 2 = 4ta).
+  const _ = null;
+  const MOVILES = {
+    "":     [[0,[0,2,2,1,0,0],[1,3,4,2,1,1]], [1,[_,0,2,2,2,0],[_,1,3,3,3,1]], [2,[_,_,0,2,3,2],[_,_,1,2,4,3]]],
+    "m":    [[0,[0,2,2,0,0,0],[1,3,4,1,1,1]], [1,[_,0,2,2,1,0],[_,1,3,4,2,1]], [2,[_,_,0,2,3,1],[_,_,1,3,4,2]]],
+    "7":    [[0,[0,2,0,1,0,0],[1,3,1,2,1,1]], [1,[_,0,2,0,2,0],[_,1,3,1,4,1]], [2,[_,_,0,2,1,2],[_,_,1,3,2,4]]],
+    "maj7": [[1,[_,0,2,1,2,0],[_,1,3,2,4,1]], [0,[0,_,1,1,0,_],[1,_,3,4,2,_]], [2,[_,_,0,2,2,2],[_,_,1,3,3,3]]],
+    "m7":   [[0,[0,2,0,0,0,0],[1,3,1,1,1,1]], [1,[_,0,2,0,1,0],[_,1,3,1,2,1]], [2,[_,_,0,2,1,1],[_,_,1,3,2,2]]],
+    "mM7":  [[1,[_,0,2,1,1,0],[_,1,4,2,3,1]], [0,[0,2,1,0,0,0],[1,3,2,1,1,1]], [2,[_,_,0,2,2,1],[_,_,1,3,4,2]]],
+    "m7b5": [[1,[_,0,1,0,1,_],[_,1,3,2,4,_]], [0,[0,_,0,0,-1,_],[2,_,3,4,1,_]], [2,[_,_,0,1,1,1],[_,_,1,2,3,4]]],
+    "dim7": [[1,[_,0,1,-1,1,_],[_,2,3,1,4,_]], [0,[0,_,-1,0,-1,_],[2,_,1,3,1,_]], [2,[_,_,0,1,0,1],[_,_,1,3,2,4]]],
+    "dim":  [[1,[_,0,1,2,1,_],[_,1,2,4,3,_]], [0,[0,1,2,0,_,_],[1,2,3,1,_,_]], [2,[_,_,0,1,3,1],[_,_,1,2,4,3]]],
+    "aug":  [[1,[_,0,-1,-2,-2,_],[_,3,2,1,1,_]], [0,[0,_,2,1,1,_],[1,_,4,2,3,_]], [2,[_,_,0,-1,-1,-2],[_,_,4,2,3,1]]],
+    "sus4": [[1,[_,0,2,2,3,0],[_,1,2,3,4,1]], [0,[0,2,2,2,0,0],[1,2,3,4,1,1]], [2,[_,_,0,2,3,3],[_,_,1,2,3,4]]],
+    "sus2": [[1,[_,0,2,2,0,0],[_,1,3,4,1,1]], [2,[_,_,0,2,3,0],[_,_,1,3,4,1]], [0,[0,_,-3,-1,0,_],[3,_,1,2,4,_]]],
+    "7sus4":[[1,[_,0,2,0,3,0],[_,1,3,1,4,1]], [0,[0,2,0,2,0,0],[1,3,1,4,1,1]], [2,[_,_,0,2,1,3],[_,_,1,3,2,4]]],
+    "9sus4":[[1,[_,0,0,0,0,0],[_,1,1,1,1,1]], [0,[0,_,0,-1,-2,_],[3,_,4,2,1,_]]],
+    "6":    [[0,[0,_,-1,1,0,_],[2,_,1,4,3,_]], [1,[_,0,2,2,2,2],[_,1,3,3,3,3]], [2,[_,_,0,2,0,2],[_,_,1,3,1,4]]],
+    "m6":   [[0,[0,_,-1,0,0,_],[2,_,1,3,4,_]], [1,[_,0,-2,-1,-2,_],[_,4,1,2,1,_]], [2,[_,_,0,2,0,1],[_,_,1,3,1,2]]],
+    "6add9":[[1,[_,0,-1,-1,0,0],[_,2,1,1,3,4]], [0,[0,-1,-1,-1,0,0],[2,1,1,1,3,4]]],
+    "m6add9":[[1,[_,0,-2,-1,0,_],[_,3,1,2,4,_]], [0,[0,_,-1,0,0,2],[2,_,1,3,3,4]]],
+    "add9": [[1,[_,0,-1,-3,0,-3],[_,3,2,1,4,1]], [2,[_,_,0,-1,-2,0],[_,_,3,2,1,4]]],
+    "9":    [[1,[_,0,-1,0,0,0],[_,2,1,3,3,3]], [0,[0,2,0,1,0,2],[1,3,1,2,1,4]]],
+    "maj9": [[1,[_,0,-1,1,0,_],[_,2,1,4,3,_]], [0,[0,_,1,1,0,2],[1,_,2,3,1,4]]],
+    "m9":   [[1,[_,0,-2,0,0,_],[_,2,1,3,4,_]], [0,[0,2,0,0,0,2],[1,3,1,1,1,4]]],
+    "11":   [[1,[_,0,-1,0,0,-2],[_,3,2,4,4,1]]],
+    "m11":  [[1,[_,0,0,0,1,0],[_,1,1,1,2,1]], [0,[0,_,0,0,-2,_],[2,_,3,4,1,_]]],
+    "13":   [[0,[0,_,0,1,2,_],[1,_,2,3,4,_]], [1,[_,0,-1,0,0,2],[_,2,1,3,3,4]]],
+    "maj13":[[0,[0,_,1,1,2,_],[1,_,2,3,4,_]], [1,[_,0,2,1,2,2],[_,1,3,2,4,4]]],
+    "7#9":  [[1,[_,0,-1,0,1,_],[_,2,1,3,4,_]], [0,[0,2,0,1,0,3],[1,3,1,2,1,4]]],
+    "7b9":  [[1,[_,0,-1,0,-1,_],[_,2,1,3,1,_]], [0,[0,2,0,1,0,1],[1,4,1,2,1,3]]],
+    "7#5":  [[0,[0,_,0,1,1,_],[1,_,2,3,4,_]], [2,[_,_,0,3,1,2],[_,_,1,4,2,3]]],
+    "7b5":  [[1,[_,0,1,0,2,_],[_,1,2,1,4,_]], [0,[0,_,0,1,-1,_],[2,_,3,4,1,_]]],
+    "maj7#5":[[1,[_,0,3,1,2,_],[_,1,4,2,3,_]], [2,[_,_,0,3,2,2],[_,_,1,4,2,3]]],
+    "alt":  [[1,[_,0,-1,0,1,1],[_,2,1,3,4,4]]]
+  };
+  // Con otro bajo: [cuerda del bajo, intervalo del bajo desde la tónica, familia, trastes desde el bajo, dedos]
+  const CON_BAJO = [
+    [1,4,"M",[_,0,-2,-2,-2,_],[_,3,1,1,1,_]], [0,4,"M",[0,_,-2,0,1,_],[2,_,1,3,4,_]],
+    [0,7,"M",[0,0,2,2,2,_],[1,1,3,3,3,_]],     [1,7,"M",[_,0,0,-1,-2,-2],[_,3,4,2,1,1]],
+    [0,2,"M",[0,_,0,-1,-2,-2],[3,_,4,2,1,1]],  [1,2,"M",[_,0,0,0,0,_],[_,1,1,1,1,_]],
+    [1,3,"m",[_,0,-1,-1,-2,_],[_,4,2,3,1,_]], [0,3,"m",[0,_,-1,1,2,_],[2,_,1,3,4,_]],
+    [0,7,"m",[0,0,2,2,1,_],[1,1,3,4,2,_]],     [1,7,"m",[_,0,0,-2,-2,-2],[_,3,4,1,1,1]]
+  ];
+
+  /** Busca posiciones para acordes con otro bajo (Gm7/D, C9/E). Exige: el bajo en la 6ta o la 5ta cuerda,
+   *  todas las notas que definen el acorde, 4 dedos como mucho y 4 trastes de ancho. */
+  function buscarConBajo(tonos, obligatorias, pcBajo){
+    const salida = [];
+    for(const cuerda of [0,1]) for(let desde=0; desde<=11; desde++){
+      const hasta = desde+3, opciones = CUERDAS_ABIERTAS.map((ab,k) => {
+        if(k < cuerda) return [null];
+        const o = k === cuerda ? [] : [null];
+        for(let f=desde; f<=hasta; f++){ const pc = (ab+f)%12; if(k === cuerda ? pc === pcBajo : tonos.includes(pc)) o.push(f); }
+        if(desde > 0 && desde <= 2 && (k === cuerda ? ab === pcBajo : tonos.includes(ab))) o.push(0);
+        return o;
+      });
+      let mejor = null;
+      const probar = (k, fr) => {
+        if(k < 6){ for(const f of opciones[k]) probar(k+1, fr.concat([f])); return; }
+        const son = fr.map((f,q) => f === null ? -1 : q).filter(q => q >= 0);
+        if(son.length < 4 || son[0] !== cuerda) return;
+        const huecos = fr.slice(son[0], son[son.length-1]+1).filter(f => f === null).length; if(huecos > 1) return;
+        const pcs = new Set(son.map(q => (CUERDAS_ABIERTAS[q]+fr[q])%12)); if(!obligatorias.every(t => pcs.has(t))) return;
+        const dedos = repartirDedos(fr); if(!dedos) return;
+        const pis = fr.filter(f => f > 0); if(pis.length && Math.max(...pis)-Math.min(...pis) > 3) return;
+        const costo = huecos*2 + (tonos.length-pcs.size) + Math.max(0,...dedos.map(d => d || 0))*.5 + Math.abs(son.length-5)*.3 + (pis.length ? Math.max(...pis)-Math.min(...pis) : 0)*.3;
+        if(!mejor || costo < mejor.costo) mejor = { costo, fr, dedos, desde };
+      };
+      probar(0, []);
+      if(mejor) salida.push(mejor);
     }
+    return salida;
+  }
+
+  /** Reparte los dedos en una posición que armó el programa: el índice va en el traste más bajo. */
+  function repartirDedos(trastes){
+    const pis = trastes.map((f,k) => ({f,k})).filter(x => x.f > 0), dedos = trastes.map(f => f === null ? null : 0);
+    if(!pis.length) return dedos;
+    const min = Math.min(...pis.map(x => x.f)), bajos = pis.filter(x => x.f === min);
+    // cejilla solo si hace falta y ninguna cuerda al aire queda debajo
+    const cej = pis.length > 4 && bajos.length > 1 && trastes.slice(bajos[0].k, bajos[bajos.length-1].k+1).every(f => f === null || f >= min);
+    let d = 1; if(cej){ bajos.forEach(x => { dedos[x.k] = 1; }); d = 2; }
+    pis.filter(x => !cej || x.f !== min).sort((a,b) => a.f-b.f || a.k-b.k).forEach(x => { dedos[x.k] = d++; });
+    if(d > 5) return null;
+    // un mismo dedo no puede apretar la cejilla si debajo hay una cuerda al aire
     return dedos;
   }
-
-  function productoCartesiano(arrays){
-    return arrays.reduce((acc, arr) => {
-      const out=[];
-      for(const a of acc) for(const b of arr) out.push([...a,b]);
-      return out;
-    }, [[]]);
+  const claveAcorde = n => { const [a,b] = n.split("/"), p = parsearAcorde(a); return p ? p.pc + p.sufijo + (b ? "/" + pcDeNota(b) : "") : null; };
+  const ABIERTAS_POR_CLAVE = {};
+  for(const n in ABIERTAS) ABIERTAS_POR_CLAVE[claveAcorde(n)] = ABIERTAS[n].split("/").map(t => [...t].map(c => c === "x" ? null : +c));
+  /** De trastes y dedos al formato que se dibuja. `base` = primer traste visible (0 = desde la cejuela). */
+  function comoDiagrama(trastes, dedos){
+    const pis = trastes.filter(f => f > 0), max = pis.length ? Math.max(...pis) : 0;
+    return { base: max <= 4 ? 0 : Math.min(...pis), combo: trastes.map((f,k) => f === null ? {muted:true} : {muted:false, fret:f, dedo:dedos[k] || 0}) };
   }
-
-  function generarDiagramasAlgoritmicos(tonos, raizPc, maxResultados, bajoDeseadoPc){
-    // bajoDeseadoPc: clase de tono que debería quedar en la cuerda más grave
-    // que suena (la raíz por defecto, o el bajo alternativo en un slash chord).
-    if(bajoDeseadoPc === undefined || bajoDeseadoPc === null) bajoDeseadoPc = raizPc;
-    // Notas "guía" (3ra y 7ma/6ta) — las que de verdad definen la calidad del
-    // acorde en un voicing de jazz. Un jazzero casi nunca toca las 6 cuerdas;
-    // prioriza raíz+guía+color y omite la 5ta sin problema.
-    const tonosGuia = tonos.filter(t => {
-      const iv = ((t-raizPc)%12+12)%12;
-      return iv===3||iv===4||iv===9||iv===10||iv===11;
-    });
-    const candidatos = [];
-    for(let base=0; base<=11; base++){
-      const opciones = CUERDAS_ABIERTAS.map(abierta => {
-        const opts=[{muted:true}];
-        const fretDesde = base===0?0:base;
-        const fretHasta = base===0?3:base+3;
-        for(let fret=fretDesde; fret<=fretHasta; fret++){
-          const pc=(abierta+fret)%12;
-          if(tonos.includes(pc)) opts.push({muted:false, fret, pc});
-        }
-        return opts;
-      });
-      let mejorDeEsteBase=null, mejorScoreBase=-Infinity;
-      for(const combo of productoCartesiano(opciones)){
-        const usadosTodos = combo.map((c,i)=>Object.assign({},c,{cuerdaIdx:i})).filter(c=>!c.muted);
-        if(usadosTodos.length===0) continue;
-        const usadosFret = usadosTodos.filter(c=>c.fret>0);
-        const frets = usadosFret.map(c=>c.fret);
-        const span = frets.length ? Math.max(...frets)-Math.min(...frets) : 0;
-        if(span>3) continue;
-        const dedos = contarDedos(usadosFret.map(c=>({cuerdaIdx:c.cuerdaIdx, fret:c.fret})));
-        if(dedos>4) continue;
-        const pcsUsados = new Set(usadosTodos.map(c=>c.pc));
-        if(!pcsUsados.has(raizPc)) continue;
-        const cobertura = tonos.filter(t=>pcsUsados.has(t)).length;
-        const coberturaGuia = tonosGuia.filter(t=>pcsUsados.has(t)).length;
-        const mutedCount = combo.filter(c=>c.muted).length;
-        const notasUsadas = usadosTodos.length;
-        const penalizacionExceso = Math.max(0, notasUsadas-4) * 3;
-        const creditoBase = Math.min(cobertura,4)*8;
-        // Bajo del voicing = pc de la cuerda más grave que suena. Premiar mucho
-        // que ese bajo sea el deseado (raíz, o bajo alternativo en slash chord),
-        // y castigar que arranque por otra nota — era el origen de los "bajos
-        // malos": dibujaba el acorde correcto pero empezando por la 3ra o la 5ta.
-        const cuerdaGrave = usadosTodos.reduce((a,b)=> a.cuerdaIdx<b.cuerdaIdx?a:b);
-        const bajoOk = cuerdaGrave.pc === bajoDeseadoPc;
-        // Si se pidió un bajo alternativo (slash chord), es OBLIGATORIO que la
-        // cuerda más grave que suena sea ese bajo — si no, se descarta el
-        // voicing. Para acordes normales es solo una fuerte preferencia.
-        const hayBajoAlterno = bajoDeseadoPc !== raizPc;
-        if(hayBajoAlterno && !bajoOk) continue;
-        // El bajo debe sonar GRAVE de verdad: premiar que la cuerda más grave
-        // usada sea la 6ta (E) o la 5ta (A). Un "bajo" en una cuerda aguda con
-        // las graves apagadas no suena como inversión — era lo que se veía mal.
-        const graveEnCuerdaBaja = cuerdaGrave.cuerdaIdx <= 1;
-        const bonoBajo = bajoOk ? 14 : -8;
-        const bonoRegistro = (bajoOk && graveEnCuerdaBaja) ? 8 : 0;
-        const penalGraveApagada = (hayBajoAlterno && !graveEnCuerdaBaja) ? 6 : 0;
-        const score = creditoBase + coberturaGuia*6 + bonoBajo + bonoRegistro
-                      - penalGraveApagada - penalizacionExceso - mutedCount*0.1 - dedos*1.1 - base*0.12;
-        if(score>mejorScoreBase){
-          mejorScoreBase=score;
-          mejorDeEsteBase={ base, combo: combo.map(c=>c.muted?{muted:true}:{muted:false,fret:c.fret}), score };
-        }
-      }
-      if(mejorDeEsteBase) candidatos.push(mejorDeEsteBase);
-    }
-    // Nos quedamos con la mejor de cada posición de traste; ahora elegimos
-    // un conjunto diverso (posiciones separadas entre sí) entre las mejores.
-    candidatos.sort((a,b)=>b.score-a.score);
-    const elegidos = [];
-    for(const c of candidatos){
-      if(elegidos.some(e => Math.abs(e.base-c.base)<2)) continue;
-      elegidos.push(c);
-      if(elegidos.length>=maxResultados) break;
-    }
-    return elegidos.map(({base,combo})=>({base,combo}));
-  }
-
-  // Devuelve un arreglo de digitaciones posibles [{base, combo}, ...] para el
-  // acorde dado (nombre completo, ej. "Dbmaj9" o "C/E"), ordenadas de más a
-  // menos recomendada. Usa formas curadas si existen (E/A/D); si no, cae al
-  // buscador algorítmico, que también puede devolver varias posiciones.
+  /** Hasta 3 posiciones para un acorde: primero la abierta, después cejillas de abajo hacia arriba. */
   function obtenerDigitacionesGuitarra(nombreAcorde, maxResultados){
     maxResultados = maxResultados || 3;
-    if(!nombreAcorde || nombreAcorde==="N") return [];
-    const base = nombreAcorde.split("/")[0]; // ignora bajo alternativo para la forma
-    const parsed = parsearAcorde(base);
-    if(!parsed) return [];
-    const sufijo = parsed.sufijo;
-    const raizPc = parsed.pc;
-    if(raizPc<0) return [];
-
-    // Bajo deseado: si el acorde es un slash (Gb/Ab), la nota tras la barra va
-    // en el bajo; si no, la raíz. Esto guía qué voicing dibujar para que la
-    // cuerda más grave suene el bajo correcto.
-    const partesNombre = nombreAcorde.split("/");
-    let bajoDeseadoPc = raizPc;
-    if(partesNombre[1]){
-      const pcB = pcDeNota(partesNombre[1].match(/^([A-G][#b]?)/)[1]);
-      if(pcB >= 0) bajoDeseadoPc = pcB;
-    }
-
-    // Reunir todas las formas curadas disponibles para esta calidad, de las
-    // tres familias (E/A/D) que la tengan. Cada una se transporta a su traste.
-    const curadas = [];
-    const familias = [
-      ["E", FORMA_E, 4],  // raíz en 6ta cuerda (Mi)
-      ["A", FORMA_A, 9],  // raíz en 5ta cuerda (La)
-      ["D", FORMA_D, 2],  // raíz en 4ta cuerda (Re)
-    ];
-    for(const [,tabla,pcCuerda] of familias){
-      const patron = tabla[sufijo];
-      if(patron === undefined) continue;
-      const posicion = (raizPc - pcCuerda + 12) % 12;
-      const combo = patron.map(f => f===null ? {muted:true} : {muted:false, fret:f+posicion});
-      // Si el acorde pide un bajo alternativo ajeno (slash chord), estas formas
-      // curadas —que arrancan por la raíz— no lo cumplen; se les baja prioridad
-      // para que ganen las algorítmicas que sí ponen el bajo correcto.
-      const bajoAlterno = bajoDeseadoPc !== raizPc;
-      curadas.push({
-        base: posicion,
-        combo,
-        score: (bajoAlterno ? 20 : 100) - posicion*0.5
-      });
-    }
-
-    // Completar con formas algorítmicas para dar más posiciones/variedad a lo
-    // largo del mástil, aunque ya haya curadas. Así el usuario ve alternativas
-    // en distintos trastes.
-    const intervalos = CALIDADES_TODAS[sufijo];
-    let algoritmicas = [];
-    if(intervalos){
-      const tonos = intervalos.map(iv=>(raizPc+iv)%12);
-      // Si hay bajo alternativo ajeno al acorde (ej. Ab en Gb), incluirlo en
-      // los tonos disponibles para que el voicing pueda tocarlo en el bajo.
-      if(!tonos.includes(bajoDeseadoPc)) tonos.push(bajoDeseadoPc);
-      algoritmicas = generarDiagramasAlgoritmicos(tonos, raizPc, maxResultados+2, bajoDeseadoPc)
-        .map(d => Object.assign({}, d, {score: 50 - (d.base||0)*0.5}));
-    }
-
-    // Unir, ordenar por preferencia, y quedarnos con un conjunto DIVERSO
-    // (posiciones separadas entre sí en el mástil) hasta maxResultados.
-    const todas = curadas.concat(algoritmicas).sort((a,b)=>b.score-a.score);
-    if(todas.length === 0) return [];
-    const elegidas = [];
-    for(const c of todas){
-      if(elegidas.some(e => Math.abs(e.base - c.base) < 2)) continue;
-      elegidas.push(c);
-      if(elegidas.length >= maxResultados) break;
-    }
-    // Si por el filtro de diversidad quedaron muy pocas, rellenar con las que haya.
-    if(elegidas.length < Math.min(maxResultados, todas.length)){
-      for(const c of todas){
-        if(elegidas.includes(c)) continue;
-        elegidas.push(c);
-        if(elegidas.length >= maxResultados) break;
+    if(!nombreAcorde || nombreAcorde === "N") return [];
+    const [baseNombre, bajoNombre] = nombreAcorde.split("/"), p = parsearAcorde(baseNombre);
+    if(!p || !(p.sufijo in CALIDADES_TODAS)) return [];
+    const pcBajo = bajoNombre ? pcDeNota(bajoNombre) : p.pc, otroBajo = pcBajo >= 0 && pcBajo !== p.pc, lista = [];
+    const abierta = ABIERTAS_POR_CLAVE[p.pc + p.sufijo + (otroBajo ? "/" + pcBajo : "")];
+    if(abierta) lista.push({ orden:-1, ...comoDiagrama(abierta[0], abierta[1]) });
+    const mover = (cuerda, trastes, dedos, pc) => {
+      const min = Math.min(...trastes.filter(f => f !== null));
+      let t = (pc - CUERDAS_ABIERTAS[cuerda] + 12) % 12; while(t + min < 1) t += 12;
+      const fr = trastes.map(f => f === null ? null : f+t);
+      if(Math.max(...fr) > 15) return;
+      lista.push({ orden: t + min + (cuerda === 2 ? 8 : 0), ...comoDiagrama(fr, dedos) });       // las de 4 cuerdas suenan sin cuerpo: van después
+    };
+    if(!otroBajo) (MOVILES[p.sufijo] || []).forEach(([c,t,d]) => mover(c, t, d, p.pc));
+    else {
+      const fam = p.sufijo === "" ? "M" : p.sufijo === "m" ? "m" : null, iv = (pcBajo-p.pc+12)%12;
+      CON_BAJO.filter(x => x[2] === fam && x[1] === iv).forEach(x => mover(x[0], x[3], x[4], pcBajo));
+      if(!lista.length){
+        const ivs = CALIDADES_TODAS[p.sufijo], tonos = ivs.map(i => (p.pc+i)%12), clave = ivs.filter(i => i !== 7).map(i => (p.pc+i)%12);
+        if(!tonos.includes(pcBajo)) tonos.push(pcBajo);
+        buscarConBajo(tonos, clave.concat([pcBajo]), pcBajo).forEach(x => lista.push({ orden: x.desde + x.costo, ...comoDiagrama(x.fr, x.dedos) }));
       }
     }
-    return elegidas.map(({base,combo})=>({base,combo}));
+    const vistas = new Set();
+    return lista.sort((a,b) => a.orden-b.orden).filter(x => { const k = JSON.stringify(x.combo.map(c => c.fret)); return !vistas.has(k) && vistas.add(k); }).slice(0, maxResultados).map(({base,combo}) => ({base,combo}));
   }
 
   function obtenerDigitacionGuitarra(nombreAcorde){
@@ -1908,8 +1894,8 @@ function adornar(s, S, nivel) {
     const vb = (svg.getAttribute("viewBox")||"0 0 150 190").split(" ").map(Number);
     const W = vb[2], H = vb[3];
     const NC = 6, NF = 4;
-    const margenL = compacto ? 5 : 20;
-    const margenR = compacto ? 14 : 32;
+    const margenL = compacto ? 5 : 14;
+    const margenR = compacto ? 14 : 38;
     const margenTop = compacto ? (dig.base>0?12:9) : 34;
     const reservaAbajo = compacto ? 9 : 0;
     const x0 = margenL, anchoC = (W-margenL-margenR)/(NC-1);
@@ -1927,13 +1913,14 @@ function adornar(s, S, nivel) {
 
     if(dig.base>0){
       const et = document.createElementNS(ns,"text");
-      et.setAttribute("x", x0+(NC-1)*anchoC+(compacto?3:6)); et.setAttribute("y", y0+(compacto?8:14));
+      et.setAttribute("x", x0+(NC-1)*anchoC+(compacto?5:12)); et.setAttribute("y", y0+(compacto?8:14));
       et.setAttribute("text-anchor","start");
-      et.setAttribute("font-family","var(--font-mono)"); et.setAttribute("font-size", compacto?"7.5":"12");
+      et.setAttribute("font-family","var(--font-mono)"); et.setAttribute("font-size", compacto?"7.5":"15");
       et.setAttribute("font-weight","700");
       et.setAttribute("fill","var(--copper)");
-      et.textContent = dig.base+"fr";
+      et.textContent = dig.base + (compacto ? "" : "°");
       svg.appendChild(et);
+      if(!compacto){ const pal = et.cloneNode(false); pal.setAttribute("y", y0+24); pal.setAttribute("font-size","6.8"); pal.textContent = "traste"; svg.appendChild(pal); }
     }
 
     for(let c=0;c<NC;c++){
@@ -1960,6 +1947,15 @@ function adornar(s, S, nivel) {
     const raizPc = pAc ? pAc.pc : -1;
     const intervalosAc = pAc ? (CALIDADES_TODAS[pAc.sufijo] || [0,4,7]) : [0,4,7];
 
+    // cejillas: un mismo dedo en varias cuerdas
+    const filaDe = f => f - dig.base + (dig.base === 0 ? 0 : 1);
+    for(let dedo=1; dedo<=4; dedo++){
+      const cs = dig.combo.map((c,i) => c.dedo === dedo ? i : -1).filter(i => i >= 0); if(cs.length < 2) continue;
+      const b = document.createElementNS(ns,"line"), y = y0 + (filaDe(dig.combo[cs[0]].fret)-0.5)*altoF;
+      b.setAttribute("x1", x0+cs[0]*anchoC); b.setAttribute("x2", x0+cs[cs.length-1]*anchoC); b.setAttribute("y1",y); b.setAttribute("y2",y);
+      b.setAttribute("stroke","var(--text-dim)"); b.setAttribute("stroke-opacity",".45"); b.setAttribute("stroke-linecap","round"); b.setAttribute("stroke-width", compacto?4:11);
+      svg.appendChild(b);
+    }
     dig.combo.forEach((c, i) => {
       const x = x0 + i*anchoC;
       if(c.muted){
@@ -1994,7 +1990,7 @@ function adornar(s, S, nivel) {
         tNum.setAttribute("font-size", compacto?"5":"9.5");
         tNum.setAttribute("font-family","var(--font-mono)"); tNum.setAttribute("font-weight","700");
         tNum.setAttribute("fill","#fff8ec");
-        tNum.textContent = c.fret;
+        tNum.textContent = c.dedo || "";
         svg.appendChild(tNum);
       }
     });
@@ -2148,9 +2144,8 @@ function adornar(s, S, nivel) {
 
     function mostrarPrincipal(idx){
       renderizarDiagramaEnSvg(svg, acorde, false, digitaciones[idx]);
-      nota.textContent = digitaciones.length>1
-        ? "Posición sugerida — toca una miniatura para ver otra."
-        : "Posición sugerida — puede haber otras formas válidas.";
+      nota.textContent = "Los números son los dedos: 1 índice, 2 medio, 3 anular, 4 meñique."
+        + (acorde.includes("/") ? " El bajo va en " + acorde.split("/")[1] + "." : "") + (digitaciones.length>1 ? " Toca una miniatura para ver otra posición." : "");
     }
     mostrarPrincipal(0);
 
@@ -2162,7 +2157,7 @@ function adornar(s, S, nivel) {
         miniSvg.setAttribute("viewBox","0 0 42 58");
         renderizarDiagramaEnSvg(miniSvg, acorde, true, dig);
         const etiqueta = document.createElement("span");
-        etiqueta.textContent = dig.base>0 ? ("traste "+dig.base) : "abierta";
+        etiqueta.textContent = dig.base>0 ? ("traste "+dig.base) : dig.combo.some(c => c.fret === 0) ? "abierta" : "traste " + Math.min(...dig.combo.filter(c => c.fret).map(c => c.fret));
         item.appendChild(miniSvg);
         item.appendChild(etiqueta);
         item.addEventListener("click", ()=> mostrarPrincipal(i));
@@ -2435,7 +2430,7 @@ function adornar(s, S, nivel) {
   function formatearTiempo(seg){ return Math.floor(seg/60)+":"+String(Math.floor(seg%60)).padStart(2,"0"); }
   function crear(tag, clase, texto){ const e = document.createElement(tag); if(clase) e.className = clase; if(texto !== undefined) e.textContent = texto; return e; }
   function irA(i){ reproductor.currentTime = resultadoActual.segmentos[i].inicio + 0.005; reproductor.pause(); marcarActivo(i); marcarCompas(reproductor.currentTime); }
-  const dudoso = s => s.r >= 0 && s.seguro < 0.55;   // medido: por debajo de esto falla 1 de cada 3
+  const dudoso = s => s.r >= 0 && s.seguro < 0.5;   // medido: por debajo de esto falla 1 de cada 3
 
   function pintarDatos(){
     const an = analisisActual, cents = Math.round(an.afinacion*100);

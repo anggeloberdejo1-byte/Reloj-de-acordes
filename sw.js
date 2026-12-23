@@ -1,55 +1,29 @@
-/* Service Worker — Reloj de Acordes
- *
- * Hace que la app funcione sin conexión una vez abierta con internet.
- * Como todo el HTML/CSS/JS/imágenes está incrustado en index.html, solo
- * necesitamos cachear ese archivo (y el manifest/íconos) para offline total.
- *
- * IMPORTANTE: cada vez que actualices index.html, subí también el número de
- * versión de CACHE (v1 -> v2 ...) para que los usuarios reciban la versión
- * nueva en vez de la vieja cacheada.
- */
-const CACHE = "reloj-acordes-v1";
-const ARCHIVOS = [
-  "./",
-  "./index.html",
-  "./manifest.json"
-];
+/* Service Worker — Reloj de Acordes: la app abre y funciona sin internet.
+ * Cada vez que cambie index.html, sube el número de CACHE (v2 → v3) para que
+ * los teléfonos reciban la versión nueva. */
+const CACHE = "reloj-acordes-v2";
+const ARCHIVOS = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
 
-// Instalación: guardar los archivos base en el caché.
-self.addEventListener("install", (evento) => {
-  evento.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(ARCHIVOS))
-      .then(() => self.skipWaiting())
-  );
+self.addEventListener("install", (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
 });
 
-// Activación: borrar cachés viejos de versiones anteriores.
-self.addEventListener("activate", (evento) => {
-  evento.waitUntil(
-    caches.keys().then((claves) =>
-      Promise.all(claves.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
-  );
+self.addEventListener("activate", (e) => {
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith("reloj-acordes-") && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
-// Fetch: estrategia "network-first" para el HTML (así ves la versión más
-// nueva si hay internet), con fallback al caché cuando estás offline.
-self.addEventListener("fetch", (evento) => {
-  const req = evento.request;
-  if (req.method !== "GET") return;
-
-  evento.respondWith(
-    fetch(req)
-      .then((respuesta) => {
-        // Guardar una copia fresca en el caché.
-        const copia = respuesta.clone();
-        caches.open(CACHE).then((cache) => cache.put(req, copia));
-        return respuesta;
-      })
-      .catch(() => {
-        // Sin internet: servir desde el caché. Si el recurso exacto no está,
-        // caer al index.html (para que la app siempre abra).
-        return caches.match(req).then((c) => c || caches.match("./index.html"));
-      })
-  );
+// La página: primero internet (así llega lo nuevo), pero si tarda más de 4 segundos o no hay
+// señal, se abre la guardada. Lo demás sale de lo guardado.
+self.addEventListener("fetch", (e) => {
+  const r = e.request, u = new URL(r.url);
+  if (r.method !== "GET" || u.origin !== location.origin) return;
+  if (!ARCHIVOS.some((a) => new URL(a, self.registration.scope).pathname === u.pathname)) return;
+  const pagina = r.mode === "navigate" || u.pathname.endsWith("/index.html");
+  const guardada = () => caches.match(pagina ? "./index.html" : r);
+  const red = fetch(r).then((x) => { if (x.ok) { const c = x.clone(); caches.open(CACHE).then((k) => k.put(pagina ? "./index.html" : r, c)); } return x; });
+  if (pagina) {
+    red.catch(() => {});
+    const espera = new Promise((ok) => setTimeout(async () => { const g = await guardada(); if (g) ok(g); }, 4000));
+    e.respondWith(Promise.race([red, espera]).catch(async () => (await guardada()) || Response.error()));
+  } else e.respondWith(guardada().then((g) => g || red));
 });

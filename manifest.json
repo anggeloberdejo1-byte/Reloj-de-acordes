@@ -1,0 +1,18 @@
+{
+  "name": "Reloj de Acordes",
+  "short_name": "Acordes",
+  "description": "Carga una canción y mira sus acordes, su tonalidad y sus compases. By Anggelo Berdejo.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "lang": "es",
+  "display": "standalone",
+  "background_color": "#efebde",
+  "theme_color": "#efebde",
+  "categories": ["music", "education"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,7 +1,7 @@
 /* Service Worker — Reloj de Acordes: la app abre y funciona sin internet.
  * Cada vez que cambie index.html, sube el número de CACHE (v2 → v3) para que
  * los teléfonos reciban la versión nueva. */
-const CACHE = "reloj-acordes-v5";
+const CACHE = "reloj-acordes-v6";
 const ARCHIVOS = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

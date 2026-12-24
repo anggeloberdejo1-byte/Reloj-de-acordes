@@ -457,6 +457,17 @@ SOFTWARE.
   .solo-impreso{display:none;}
   .nombre-cancion{max-width:none; overflow-wrap:anywhere;}
   .fila-info > div:first-child{flex:1; min-width:0;}
+  /* tocar, detener, avanzar y retroceder (como en Velocidad Pro) */
+  .transporte{display:grid; grid-template-columns:52px 56px 56px 1fr 56px 56px; gap:8px; margin-top:8px;}
+  .transporte button{display:flex; align-items:center; justify-content:center; gap:8px; min-width:0; min-height:48px; padding:0; border:1px solid var(--border); border-radius:10px;
+    background:var(--surface-2); color:var(--text); font-family:var(--font-mono); font-size:14px; font-weight:600; cursor:pointer; touch-action:manipulation; -webkit-tap-highlight-color:transparent;}
+  .transporte button:active{border-color:var(--copper); background:var(--border);}
+  .transporte .tocar{background:var(--amarillo); border-color:var(--amarillo); color:#231c12; font-size:15px;}
+  .transporte .tocar:active{background:var(--amarillo); opacity:.85;}
+  .transporte svg{width:18px; height:18px; flex-shrink:0;}
+  .transporte .ico-pausa, .transporte .sonando .ico-play{display:none;}
+  .transporte .sonando .ico-pausa{display:inline;}
+  @media (max-width:520px){ .transporte{grid-template-columns:repeat(5,1fr); gap:6px;} .transporte .tocar{grid-column:1 / -1; grid-row:1;} }
   /* barra de abajo: aparece cuando el reloj queda fuera de la pantalla */
   .barra-ahora{position:fixed; left:50%; bottom:max(12px,env(safe-area-inset-bottom)); transform:translate(-50%,140%); visibility:hidden; z-index:30; width:min(560px,calc(100vw - 20px));
     display:flex; align-items:center; gap:14px; padding:9px 16px 9px 9px; border-radius:16px; background:var(--dial-bg); color:var(--dial-text); box-shadow:0 8px 26px rgba(20,16,10,.38); transition:transform .22s ease, visibility .22s;}
@@ -583,6 +594,14 @@ SOFTWARE.
         <button class="boton-nueva" id="btnNueva">Cargar otra</button>
       </div>
       <audio id="reproductor" controls></audio>
+      <div class="transporte" id="transporte" role="group" aria-label="Controles de la canción">
+        <button type="button" id="btnDetener" aria-label="Detener y volver al inicio" title="Detener y volver al inicio · tecla Inicio"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
+        <button type="button" data-salto="-5" aria-label="Retroceder 5 segundos" title="Retroceder 5 s · tecla ←">−5s</button>
+        <button type="button" data-salto="-1" aria-label="Retroceder 1 segundo" title="Retroceder 1 s · Shift + ←">−1s</button>
+        <button type="button" class="tocar" id="btnTocar" title="Tocar / pausar · barra espaciadora"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path class="ico-play" d="M7 4.8v14.4a1 1 0 0 0 1.53.85l11.4-7.2a1 1 0 0 0 0-1.7L8.53 3.95A1 1 0 0 0 7 4.8z"/><path class="ico-pausa" d="M6 4.5h4v15H6zM14 4.5h4v15h-4z"/></svg><span id="txtTocar">Tocar</span></button>
+        <button type="button" data-salto="1" aria-label="Avanzar 1 segundo" title="Avanzar 1 s · Shift + →">+1s</button>
+        <button type="button" data-salto="5" aria-label="Avanzar 5 segundos" title="Avanzar 5 s · tecla →">+5s</button>
+      </div>
       <div class="timeline-wrap" style="margin-top:14px;">
         <div class="timeline-track" id="timelineTrack"></div>
         <div class="timeline-playhead" id="timelinePlayhead"></div>
@@ -2914,8 +2933,30 @@ function unSoloNombre(s) {
     if(i !== filaActivaIdx || forzar) marcarActivo(i);
     marcarCompas(t);
   }
-  const btnPlay = $("btnPlay"), pintarPlay = () => { btnPlay.textContent = reproductor.paused ? "▶" : "❚❚"; btnPlay.setAttribute("aria-label", reproductor.paused ? "Reproducir" : "Pausar"); };
-  btnPlay.addEventListener("click", ()=> reproductor.paused ? reproductor.play() : reproductor.pause());
+  const btnPlay = $("btnPlay"), pintarPlay = () => { btnPlay.textContent = reproductor.paused ? "▶" : "❚❚"; btnPlay.setAttribute("aria-label", reproductor.paused ? "Reproducir" : "Pausar");
+    $("btnTocar").classList.toggle("sonando", !reproductor.paused); $("txtTocar").textContent = reproductor.paused ? "Tocar" : "Pausa"; };
+  function tocarOPausar(){ if(reproductor.paused) reproductor.play().catch(()=>{}); else reproductor.pause(); }
+  // Avanza o retrocede sin cortar la música; nunca se sale de la canción.
+  function saltar(seg){
+    const total = reproductor.duration; if(!isFinite(total)) return;
+    reproductor.currentTime = Math.max(0, Math.min(total, reproductor.currentTime + seg)); pintarEn(reproductor.currentTime);
+  }
+  function detener(){ reproductor.pause(); reproductor.currentTime = 0; pintarEn(0); }
+  btnPlay.addEventListener("click", tocarOPausar);
+  $("btnTocar").addEventListener("click", tocarOPausar);
+  $("btnDetener").addEventListener("click", detener);
+  document.querySelectorAll("[data-salto]").forEach(b => b.addEventListener("click", ()=> saltar(+b.dataset.salto)));
+  // Teclado: espacio = tocar/pausar, flechas = 5 s, Shift + flechas = 1 s, Inicio = detener.
+  document.addEventListener("keydown", e => {
+    if(e.ctrlKey || e.metaKey || e.altKey || !resultadoActual || panelResultado.classList.contains("oculto")) return;
+    if(e.target.closest("input, textarea, select, audio, dialog, [contenteditable]")) return;
+    if(e.key === "ArrowLeft") saltar(e.shiftKey ? -1 : -5);
+    else if(e.key === "ArrowRight") saltar(e.shiftKey ? 1 : 5);
+    else if(e.key === "Home") detener();
+    else if(e.key === " " && !e.target.closest("button, a, [role=button]")){ if(!e.repeat) tocarOPausar(); }
+    else return;
+    e.preventDefault();
+  });
   ["play","pause","ended"].forEach(e => reproductor.addEventListener(e, pintarPlay));
   if("IntersectionObserver" in window) new IntersectionObserver(x => $("barraAhora").classList.toggle("visible", !x[0].isIntersecting && !panelResultado.classList.contains("oculto")), { threshold:.35 }).observe(document.querySelector(".hero"));
   let vigilia = null;

@@ -2946,14 +2946,41 @@ function unSoloNombre(s) {
   $("btnTocar").addEventListener("click", tocarOPausar);
   $("btnDetener").addEventListener("click", detener);
   document.querySelectorAll("[data-salto]").forEach(b => b.addEventListener("click", ()=> saltar(+b.dataset.salto)));
-  // Teclado: espacio = tocar/pausar, flechas = 5 s, Shift + flechas = 1 s, Inicio = detener.
+  // El espacio SIEMPRE es tocar o pausar, sin importar qué botón se tocó antes: si no se atrapa aquí,
+  // el navegador vuelve a apretar el último botón. Solo se respeta cuando se está escribiendo.
+  function espacio(e){
+    if(e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || !resultadoActual || panelResultado.classList.contains("oculto")) return;
+    if(e.target instanceof Element && e.target.closest("textarea, input:not([type=file]), [contenteditable]")) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if(e.type === "keydown" && !e.repeat) tocarOPausar();
+  }
+  ["keydown","keyup"].forEach(t => window.addEventListener(t, espacio, true));
+  // El silencio, la barra y el ⋮ del reproductor son del navegador y se tragan el espacio sin avisar a la
+  // página. Por eso, al tocarlos con el mouse se les quita el foco. Con el ⋮ se espera a que se cierre su
+  // menú, porque sin foco se cerraría solo. Con el dedo o solo con teclado no se cambia nada.
+  let ratonX = null, vigilaFoco = 0;
+  window.addEventListener("pointermove", e => { if(e.pointerType === "mouse") ratonX = e.clientX; }, { capture:true, passive:true });
+  function menuDelReproductor(){
+    const c = reproductor.getBoundingClientRect();
+    return [c.top-12, c.bottom+12].some(y => [60,100,140].some(x => document.elementFromPoint(c.right-x, y) === reproductor));
+  }
+  reproductor.addEventListener("focusin", ()=>{
+    if(ratonX === null) return;
+    let quieto = 0, espera = reproductor.getBoundingClientRect().right - ratonX < 43 ? 6 : 1;
+    clearInterval(vigilaFoco);
+    vigilaFoco = setInterval(()=>{
+      if(document.activeElement !== reproductor) clearInterval(vigilaFoco);
+      else if(menuDelReproductor()){ quieto = 0; espera = 6; }
+      else if(++quieto >= espera) reproductor.blur();
+    }, 100);
+  });
+  // Las demás teclas: flechas = 5 s, Shift + flechas = 1 s, Inicio = detener.
   document.addEventListener("keydown", e => {
     if(e.ctrlKey || e.metaKey || e.altKey || !resultadoActual || panelResultado.classList.contains("oculto")) return;
     if(e.target.closest("input, textarea, select, audio, dialog, [contenteditable]")) return;
     if(e.key === "ArrowLeft") saltar(e.shiftKey ? -1 : -5);
     else if(e.key === "ArrowRight") saltar(e.shiftKey ? 1 : 5);
     else if(e.key === "Home") detener();
-    else if(e.key === " " && !e.target.closest("button, a, [role=button]")){ if(!e.repeat) tocarOPausar(); }
     else return;
     e.preventDefault();
   });
